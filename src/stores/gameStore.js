@@ -2,127 +2,116 @@ import { writable } from 'svelte/store';
 import { questions } from './gameQuestionsStore';
 import * as C from '@/constants';
 
+// Everything in here is saved to localStorage after every change, so a refresh
+// (or closing the tab) drops the player right back where they were.
+// Note: `questions` is intentionally NOT part of the saved state. They contain
+// functions, which don't survive JSON, and we always want the latest copy.
 const initialState = {
-  questions,
-  nextQuestionKey: 'whatsYourName',
+  version: C.SAVE_VERSION,
+  nextQuestionKey: C.FIRST_QUESTION_KEY,
   playAttempts: 1,
   playerName: '',
   bgColor: '#000',
-  answers: [],
+  answers: [],          // [{ key, value, at }]
+  flags: {},            // anything the questions want to remember
+  visits: {},           // { questionKey: timesVisited }
+  history: [],          // question keys in the order they were reached
+  nodeState: {},        // progress inside the current question (survives refresh)
+  notice: null,         // one-off terminal message (refresh / welcome back)
   colorChangeOption: null,
   forceHideBtns: false,
   overrideResponse: '',
   refreshCount: 0,
+  startedAt: null,
+  previousNames: [],
 };
 
 const saveState = (state = {}) => {
-  localStorage.setItem('savedGameState', JSON.stringify(state));
-}
+  try {
+    localStorage.setItem(C.STORAGE_KEY, JSON.stringify(state));
+  } catch (error) {
+    console.error('Error saving game state:', error);
+  }
+};
 
 const loadState = () => {
-  const savedState = localStorage.getItem('savedGameState');
-  if (savedState) {
-    try {
-      const parsedState = JSON.parse(savedState);
-      return parsedState;
-    } catch (error) {
-      console.error('Error parsing saved game state:', error);
-      return null;
+  const savedState = localStorage.getItem(C.STORAGE_KEY);
+  if (!savedState) return null;
+
+  try {
+    const parsedState = JSON.parse(savedState);
+    // Old saves (v1) stored the questions object too; drop it.
+    delete parsedState.questions;
+    const merged = { ...initialState, ...parsedState, version: C.SAVE_VERSION };
+
+    if (!questions[merged.nextQuestionKey]) {
+      merged.nextQuestionKey = C.FIRST_QUESTION_KEY;
+      merged.nodeState = {};
     }
+
+    return merged;
+  } catch (error) {
+    console.error('Error parsing saved game state:', error);
+    return null;
   }
-  return null;
-}
+};
 
 /**
- * @param {{ questions?: { whatsYourName: { step: number; questionType: string; questionTitle: string; textboxPlaceholderText: string; questions: { nextQuestionKey: string; }[]; }; lightOrDarkBackground: { step: number; questionType: string; response: string; questionTitle: string; questions: { text: string; nextQuestionKey: string; }[]; }; }; nextQuestionKey?: string; playAttempts?: number; playerName?: string; bgColor?: string; answers: any; }} state
- * @param {{ type: any; payload: any; }} action
+ * @param {any} state
+ * @param {{ type: string; payload?: any; }} action
  */
 function reducer(state, action) {
-  let newState;
-
   switch (action.type) {
     case C.ANSWER_QUESTION:
-      newState = {
-        ...state,
-        answers: [...state.answers, action.payload],
-      };
-
-      saveState(newState);
-
-      return newState;
+      return { ...state, answers: [...state.answers, action.payload] };
 
     case C.RESET_GAME:
-      return { ...initialState };
+      // "Starting over" doesn't make the game forget you. Obviously.
+      return {
+        ...initialState,
+        playAttempts: (state.playAttempts || 1) + 1,
+        previousNames: [...(state.previousNames || []), state.playerName].filter(Boolean),
+      };
 
     case C.SET_QUESTION_KEY:
-      newState = {
+      return {
         ...state,
         nextQuestionKey: action.payload,
+        nodeState: {},
+        notice: null,
+        overrideResponse: '',
+        history: [...state.history, action.payload],
+        visits: { ...state.visits, [action.payload]: (state.visits[action.payload] || 0) + 1 },
+        startedAt: state.startedAt || Date.now(),
       };
-
-      saveState(newState);
-
-      return newState;
 
     case C.SET_PLAYER_NAME:
-      newState = {
-        ...state,
-        playerName: action.payload,
-      };
+      return { ...state, playerName: action.payload };
 
-      saveState(newState);
-
-      return newState;
-      
     case C.SET_BG_COLOR:
-      newState = {
-        ...state,
-        bgColor: action.payload,
-      };
-
-      saveState(newState);
-
-      return newState;
+      return { ...state, bgColor: action.payload };
 
     case C.SET_COLOR_CHANGE_OPTION:
-      newState = {
-        ...state,
-        colorChangeOption: action.payload,
-      };
-
-      saveState(newState);
-
-      return newState;
+      return { ...state, colorChangeOption: action.payload };
 
     case C.SET_RESPONSE:
-      newState = {
-        ...state,
-        overrideResponse: action.payload,
-      };
-
-      saveState(newState);
-
-      return newState;
+      return { ...state, overrideResponse: action.payload };
 
     case C.SET_FORCE_HIDE_BTNS:
-      newState = {
-        ...state,
-        forceHideBtns: action.payload,
-      };
-
-      saveState(newState);
-
-      return newState;
+      return { ...state, forceHideBtns: action.payload };
 
     case C.SET_REFRESH_COUNT:
-      newState = {
-        ...state,
-        refreshCount: action.payload,
-      };
+      return { ...state, refreshCount: action.payload };
 
-      saveState(newState);
+    case C.SET_FLAGS:
+      return { ...state, flags: { ...state.flags, ...action.payload } };
 
-      return newState;
+    case C.SET_NODE_STATE:
+      // Any interaction clears the refresh / welcome-back notice.
+      return { ...state, notice: null, nodeState: { ...state.nodeState, ...action.payload } };
+
+    case C.SET_NOTICE:
+      return { ...state, notice: action.payload };
 
     default:
       return state;
@@ -130,15 +119,24 @@ function reducer(state, action) {
 }
 
 function createGameStore() {
-  const loadedState = loadState() || initialState;
+  const params = new URLSearchParams(window.location.search);
 
-  const { subscribe, set, update } = writable({ ...loadedState });
+  // Dev helper: visit /?reset to wipe your save.
+  if (params.has('reset')) {
+    localStorage.removeItem(C.STORAGE_KEY);
+    window.history.replaceState(null, '', window.location.pathname);
+  }
+
+  const loadedState = loadState() || initialState;
+  const store = writable({ ...loadedState });
+
+  store.subscribe(saveState);
 
   return {
-    subscribe,
-    // @ts-ignore
-    dispatch: (/** @type {any} */ action) => update((state) => reducer(state, action)),
-    reset: () => set({ ...initialState }),
+    subscribe: store.subscribe,
+    dispatch: (/** @type {{ type: string; payload?: any }} */ action) =>
+      store.update((state) => reducer(state, action)),
+    reset: () => store.update((state) => reducer(state, { type: C.RESET_GAME })),
   };
 }
 

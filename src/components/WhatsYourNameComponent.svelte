@@ -1,22 +1,26 @@
 <script>
-// @ts-nocheck
+  // @ts-nocheck
   import TextboxComponent from '@/common/TextboxComponent.svelte';
   import ResponseTerminal from '@/common/ResponseTerminal.svelte';
-  import { commonNames, uncommonNames, SET_PLAYER_NAME, SET_QUESTION_KEY } from '@/constants';
+  import { commonNames, uncommonNames, SET_PLAYER_NAME } from '@/constants';
   import { gameStore } from '@/stores/gameStore';
+  import { goTo, setNodeState, setFlags } from '@/game/engine';
 
   let {
-    questionTitle = '', 
-    textboxPlaceholderText = '', 
+    questionTitle = '',
+    textboxPlaceholderText = '',
     questions = []
   } = $props();
 
-  let showBtn = false;
-  let name = '';
-  let response = '';
+  // Restore progress if they refresh after picking a name.
+  const saved = $gameStore.nodeState || {};
+
+  let showBtn = $state(false);
+  let name = $state('');
+  let response = $state(saved.response || '');
   let keepTrackOfName = 1;
-  let disableTextbox = false;
-  let showContinueBtn = false;
+  let disableTextbox = $state(!!saved.answered);
+  let showContinueBtn = $state(!!saved.answered);
   let inputTimer;
 
   function getRandomName() {
@@ -25,11 +29,17 @@
     return allNames[randomIndex];
   }
 
-  /**
-   * @param {{ currentTarget: { value: string; }; }} event
-   */
-  function handleInput(event) {
-    name = event.currentTarget.value;
+  function lockInName(playerName, message, renamed) {
+    response = message;
+    disableTextbox = true;
+    showContinueBtn = true;
+    showBtn = false;
+    gameStore.dispatch({ type: SET_PLAYER_NAME, payload: playerName });
+    setFlags({ typedName: name.trim(), renamedByGame: renamed, nameAttempts: keepTrackOfName });
+    setNodeState({ answered: true, response: message });
+  }
+
+  function handleInput() {
     window.clearTimeout(inputTimer);
 
     inputTimer = window.setTimeout(() => {
@@ -44,12 +54,12 @@
           response = "I'm starting to think you don't have a real name.";
         } else if (keepTrackOfName >= 6) {
           const randomName = getRandomName();
-          disableTextbox = true;
           keepTrackOfName = 7;
-          response = `Ok you know what...this was supposed to be an easy question. I'm just gonna call you ${randomName} and move on.`;
-          showContinueBtn = true;
-          showBtn = false;
-          gameStore.dispatch({ type: SET_PLAYER_NAME, payload: randomName });
+          lockInName(
+            randomName,
+            `Ok you know what...this was supposed to be an easy question. I'm just gonna call you ${randomName} and move on.`,
+            true,
+          );
         }
       }
     }, 500);
@@ -57,30 +67,19 @@
 
   function handleYesBtn() {
     const shouldUseRealName = Math.random() < 0.5;
-    const playerName = shouldUseRealName ? name : getRandomName();
+    const playerName = shouldUseRealName ? name.trim() : getRandomName();
 
-    response = `Great! I'll call you ${playerName} from now on.`;
     keepTrackOfName = 999;
-    disableTextbox = true;
-    showContinueBtn = true;
-    showBtn = false;
-    gameStore.dispatch({ type: SET_PLAYER_NAME, payload: playerName });
+    lockInName(playerName, `Great! I'll call you ${playerName} from now on.`, !shouldUseRealName);
   }
 
   function handleContinue() {
-    const nextQuestionKey = questions?.[0]?.nextQuestionKey;
-
-    if (nextQuestionKey) {
-      gameStore.dispatch({ type: SET_QUESTION_KEY, payload: nextQuestionKey });
-    }
+    goTo(questions?.[0]?.nextQuestionKey);
   }
 
   function handleNoBtn() {
-    const inputElement = document.getElementById('playerAnswer');
-
-    inputElement.value = '';
-    inputElement.focus();
-
+    name = '';
+    document.getElementById('playerAnswer')?.focus();
     keepTrackOfName += 1;
   }
 </script>
@@ -89,7 +88,8 @@
   {questionTitle}
   {textboxPlaceholderText}
   {disableTextbox}
-  on:input={handleInput}
+  bind:value={name}
+  oninput={handleInput}
 />
 
 <ResponseTerminal {response} />
@@ -97,14 +97,14 @@
 <div class="responseLayout">
   {#if showBtn && !showContinueBtn}
     <div class="choices" id="choices">
-      <button type="button" on:click={handleYesBtn}>Yes</button>
-      <button type="button" class="secondary" on:click={handleNoBtn}>No</button>
+      <button type="button" onclick={handleYesBtn}>Yes</button>
+      <button type="button" class="secondary" onclick={handleNoBtn}>No</button>
     </div>
   {/if}
 
   {#if showContinueBtn}
     <div class="choices">
-      <button type="button" on:click={handleContinue}>Continue</button>
+      <button type="button" onclick={handleContinue}>Continue</button>
     </div>
   {/if}
 </div>

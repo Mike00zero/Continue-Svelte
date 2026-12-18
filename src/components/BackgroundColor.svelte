@@ -1,90 +1,72 @@
 <script>
   // @ts-nocheck
   import randomColor from 'randomcolor';
-  import {onMount} from 'svelte';
+  import { onMount } from 'svelte';
   import ResponseTerminal from '@/common/ResponseTerminal.svelte';
   import * as C from '@/constants';
   import { gameStore } from '@/stores/gameStore';
+  import { goTo, setNodeState } from '@/game/engine';
   import TitleComponent from '@/common/TitleComponent.svelte';
 
-  let { clickColorCounter = 0 } = $props();
+  let { clickColorCounter = 0, questionTitle: rawTitle = '', response: initialResponse = '', questions = [] } = $props();
 
-  let state = null
-  let currentQuestionProps = [];
-  let questionTitle = '';
-  let response = '';
-  let showContinueBtn = false;
-  let showBtns = true;
-  let lightDarkColorCount = 0;
-  let continueCount = 1;
+  const state = $derived($gameStore);
+  const ns = $derived($gameStore.nodeState || {});
 
-  console.log('$gameStore', $gameStore)
+  // All of this lives in nodeState so a refresh can't wiggle out of it.
+  const lightDarkColorCount = $derived(ns.lightDarkColorCount || 0);
+  const continueCount = $derived(ns.continueCount || 1);
+  const showContinueBtn = $derived(!!ns.showContinueBtn);
+  const showBtns = $derived(ns.showBtns !== false);
+
+  const questionTitle = `So ${$gameStore.playerName}, ${rawTitle}`;
+  let response = $state(initialResponse);
 
   onMount(() => {
-    state = $gameStore;
-    // @ts-ignore
-    currentQuestionProps = state?.questions[state?.nextQuestionKey];
-    questionTitle = `So ${state.playerName}, ${currentQuestionProps?.questionTitle}`;
-    response = currentQuestionProps?.response || '';
-
     const navigationEntry = performance.getEntriesByType('navigation')[0];
 
-    if (navigationEntry.type === 'reload') {
-        gameStore.dispatch({ type: C.SET_RESPONSE, payload: "No..." });
-        gameStore.dispatch({ type: C.SET_REFRESH_COUNT, payload: state?.refreshCount + 1 });
+    if (navigationEntry?.type === 'reload' && ns.started) {
+      response = state.forceHideBtns
+        ? "Don't try refreshing. You had your chance. Lets move on."
+        : 'No...';
     }
+    setNodeState({ started: true });
   });
 
-  const handleLightBtn = () => {
-    showContinueBtn = true;
-    lightDarkColorCount++
-    gameStore.dispatch({ type: C.SET_BG_COLOR, payload: '#fff' });
-  }
+  function pickMode(color) {
+    const count = lightDarkColorCount + 1;
+    gameStore.dispatch({ type: C.SET_BG_COLOR, payload: color });
+    setNodeState({ showContinueBtn: true, lightDarkColorCount: count });
 
-  const handleDarkBtn = () => {
-    showContinueBtn = true;
-    lightDarkColorCount++
-    gameStore.dispatch({ type: C.SET_BG_COLOR, payload: '#000' });
-  }
-
-  const handleContinue = () => {
-    showBtns = false;
-
-    if (!state.forceHideBtns && continueCount === 1 && lightDarkColorCount < 5) {
-        gameStore.dispatch({ type: C.SET_COLOR_CHANGE_OPTION, payload: state.bgColor});
-        response = "If you would like to change the background color, just click the button in the top right corner. Go on, give it a try."; 
-        continueCount++;
-        return;
-    }
-
-    const nextQuestionKey = currentQuestionProps?.questions?.[0]?.nextQuestionKey;
-
-    if(state.forceHideBtns || continueCount === 2) {
-        gameStore.dispatch({ type: C.SET_QUESTION_KEY, payload: nextQuestionKey });
-        continueCount++;
-        return;
-    }
-
-    // backup just in case
-    gameStore.dispatch({ type: C.SET_QUESTION_KEY, payload: nextQuestionKey });
-  }
-
-  $effect(() => {
-    if(clickColorCounter === 2 && lightDarkColorCount < 5) {
-      response = "Listen, I said you can change the color; I never said what color you could change it to. Just pick one and let's move on.";
-    }
-
-    if (lightDarkColorCount === 5) {
-      response = "Alright, I see you like changing colors. I was trying to be nice but since you are being too difficult, I took away the option of allowing you to change it. Hope you enjoy being stuck with this random color. Let's just move on to the next question.";
-      showBtns = false;
+    if (count === 5) {
+      setNodeState({ showBtns: false });
       gameStore.dispatch({ type: C.SET_BG_COLOR, payload: randomColor() });
       gameStore.dispatch({ type: C.SET_COLOR_CHANGE_OPTION, payload: null });
       gameStore.dispatch({ type: C.SET_FORCE_HIDE_BTNS, payload: true });
-      gameStore.dispatch({ type: C.SET_RESPONSE, payload: "Don't try refreshing. You had your chance. Lets move on." });
+      gameStore.dispatch({ type: C.SET_FLAGS, payload: { lostColorPrivileges: true } });
+      response = "Alright, I see you like changing colors. I was trying to be nice but since you are being too difficult, I took away the option of allowing you to change it. Hope you enjoy being stuck with this random color. Let's just move on to the next question.";
+    }
+  }
+
+  const handleLightBtn = () => pickMode('#fff');
+  const handleDarkBtn = () => pickMode('#000');
+
+  const handleContinue = () => {
+    setNodeState({ showBtns: false });
+
+    if (!state.forceHideBtns && continueCount === 1 && lightDarkColorCount < 5) {
+      gameStore.dispatch({ type: C.SET_COLOR_CHANGE_OPTION, payload: state.bgColor });
+      setNodeState({ continueCount: 2 });
+      response = 'If you would like to change the background color, just click the button in the top right corner. Go on, give it a try.';
+      return;
     }
 
-    if (state?.overrideResponse) {
-        response = state.overrideResponse;
+    goTo(questions?.[0]?.nextQuestionKey);
+  };
+
+  $effect(() => {
+    if (clickColorCounter === 2 && lightDarkColorCount < 5) {
+      response = "Listen, I said you can change the color; I never said what color you could change it to. Just pick one and let's move on.";
     }
   });
 </script>
@@ -94,18 +76,16 @@
 <ResponseTerminal {response} />
 
 <div class="responseLayout">
-    {#if !state?.forceHideBtns}
-        {#if showBtns}
-            <div class="choices" id="choices">
-                <button type="button" on:click={handleLightBtn}>Light?</button>
-                <button type="button" class="secondary" on:click={handleDarkBtn}>Dark?</button>
-            </div>
-        {/if}
-    {/if}
+  {#if !state.forceHideBtns && showBtns}
+    <div class="choices" id="choices">
+      <button type="button" onclick={handleLightBtn}>Light?</button>
+      <button type="button" class="secondary" onclick={handleDarkBtn}>Dark?</button>
+    </div>
+  {/if}
 
-    {#if state?.forceHideBtns || showContinueBtn}
-        <div class="choices choices--small-gap">
-            <button type="button" on:click={handleContinue}>Continue</button>
-        </div>
-     {/if}
+  {#if state.forceHideBtns || showContinueBtn}
+    <div class="choices choices--small-gap">
+      <button type="button" onclick={handleContinue}>Continue</button>
+    </div>
+  {/if}
 </div>

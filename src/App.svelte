@@ -1,58 +1,88 @@
 <script>
+  // @ts-nocheck
   import randomColor from 'randomcolor';
   import { TinyColor } from '@ctrl/tinycolor';
   import * as C from '@/constants';
   import { gameStore } from '@/stores/gameStore';
+  import { questions } from '@/stores/gameQuestionsStore';
+  import { makeCtx, resolve } from '@/game/engine';
   import WhatsYourNameComponent from '@/components/WhatsYourNameComponent.svelte';
   import BackgroundColor from '@/components/BackgroundColor.svelte';
-  import ClickTheButton from '@/components/ClickTheButton.svelte';
+  import Question from '@/components/Question.svelte';
+  import WaitingRoom from '@/components/WaitingRoom.svelte';
+  import TheEnd from '@/components/TheEnd.svelte';
 
-  let clickColorCounter = 0
+  let clickColorCounter = $state(0);
 
-  $: state = $gameStore;
-  // @ts-ignore
-  $: currentQuestionProps = state.questions[state.nextQuestionKey];
-  $: questionTypeKey = currentQuestionProps?.questionType;
+  const state = $derived($gameStore);
+  const nodeKey = $derived(state.nextQuestionKey);
+  const node = $derived(questions[nodeKey]);
+  const questionTypeKey = $derived(node?.questionType);
 
-  $: backgroundColor = state?.bgColor || '#000 ';
+  // Custom components get their props resolved (so titles can be functions too).
+  const customProps = $derived.by(() => {
+    const ctx = makeCtx(state);
+    return {
+      ...node,
+      questionTitle: resolve(node?.questionTitle, ctx),
+      response: resolve(node?.response, ctx),
+      textboxPlaceholderText: resolve(node?.textboxPlaceholderText, ctx),
+    };
+  });
 
-  $: textColor = new TinyColor(backgroundColor).isLight()
-        ? '#000'
-        : '#fff';
- 
-  $: {
-    document?.body?.style.setProperty('background', backgroundColor);
-    document?.body?.style.setProperty('color', textColor);
-  }
+  const backgroundColor = $derived(state?.bgColor || '#000');
+  const textColor = $derived(new TinyColor(backgroundColor).isLight() ? '#000' : '#fff');
+
+  const defaultFooters = [
+    'There is definitely an ending. Probably. Maybe.',
+    (ctx) => `Question ${ctx.questionNumber} of ${ctx.questionNumber + 3}. Almost done!`,
+    'Your progress has been saved. Your dignity has not.',
+    (ctx) => `Question ${ctx.questionNumber} of ${ctx.questionNumber + 2}.`,
+    'Tip: there are no tips.',
+  ];
+
+  const footer = $derived.by(() => {
+    const ctx = makeCtx(state);
+    if (node?.footer) return resolve(node.footer, ctx);
+    if (state.history.length < 3) return defaultFooters[0];
+    return resolve(defaultFooters[state.history.length % defaultFooters.length], ctx);
+  });
+
+  $effect(() => {
+    document.body.style.setProperty('background', backgroundColor);
+    document.body.style.setProperty('color', textColor);
+  });
 
   const handleChangeColor = () => {
-      const color = randomColor();
-    
-      clickColorCounter++;
-      gameStore.dispatch({ type: C.SET_BG_COLOR, payload: color });
-  }
-
-  console.log('$gameStore', $gameStore);
+    clickColorCounter++;
+    gameStore.dispatch({ type: C.SET_BG_COLOR, payload: randomColor() });
+  };
 </script>
 
 <main class="game">
   <div id="screen" class="screen">
-    {#if questionTypeKey === C.WHATS_YOUR_NAME}
-      <WhatsYourNameComponent {...currentQuestionProps} />
-    {:else if questionTypeKey === C.BACKGROUND_COLOR}
-      <BackgroundColor {clickColorCounter} />
-    {:else if questionTypeKey === C.CLICK_THE_BUTTON}
-      <ClickTheButton {...currentQuestionProps} />
-    {:else}
-      <p>Question type not found.</p>
-    {/if}
+    {#key `${state.playAttempts}-${state.history.length}-${nodeKey}`}
+      {#if questionTypeKey === C.WHATS_YOUR_NAME}
+        <WhatsYourNameComponent {...customProps} />
+      {:else if questionTypeKey === C.BACKGROUND_COLOR}
+        <BackgroundColor {...customProps} {clickColorCounter} />
+      {:else if questionTypeKey === C.WAITING_ROOM}
+        <WaitingRoom {nodeKey} {node} />
+      {:else if questionTypeKey === C.THE_END}
+        <TheEnd {nodeKey} {node} />
+      {:else if node}
+        <Question {nodeKey} {node} />
+      {:else}
+        <p>Question type not found.</p>
+      {/if}
+    {/key}
   </div>
 
-  <div class="footerNote" style="color: {textColor};">There is definitely an ending. Probably. Maybe.</div>
-</main> 
+  <div class="footerNote" style="color: {textColor};">{footer}</div>
+</main>
 
 {#if state.colorChangeOption}
-  <button class="colorButton" on:click={handleChangeColor}>
+  <button class="colorButton" onclick={handleChangeColor}>
     <span class="colorButton__swatch"></span>
     <span>Change color</span>
   </button>

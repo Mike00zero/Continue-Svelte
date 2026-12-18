@@ -1,9 +1,19 @@
 <script>
   import TitleComponent from './TitleComponent.svelte';
 
-  export let questionTitle = '';
-  export let textboxPlaceholderText = '';
-  export let disableTextbox = false;
+  let {
+    questionTitle = '',
+    textboxPlaceholderText = '',
+    disableTextbox = false,
+    value = $bindable(''),
+    oninput = (/** @type {Event} */ _event) => {},
+    onsubmit = () => {},
+  } = $props();
+
+  /** @param {KeyboardEvent} event */
+  function handleKeydown(event) {
+    if (event.key === 'Enter') onsubmit();
+  }
 </script>
 
 <div class="textbox-wrap">
@@ -14,8 +24,11 @@
       type="text"
       id="playerAnswer"
       class="textbox"
+      autocomplete="off"
       placeholder={textboxPlaceholderText}
-      on:input
+      bind:value
+      {oninput}
+      onkeydown={handleKeydown}
       disabled={disableTextbox}
     />
   </div>
@@ -33,8 +46,8 @@
     border: 1px solid rgba(255, 255, 255, 0.16);
     border-radius: 18px;
     padding: 16px 18px;
-    background: rgba(255, 255, 255, 0.08);
-    color: #f5f6fa;
+    background: rgba(127, 127, 127, 0.1);
+    color: inherit;
     font-size: 1rem;
     line-height: 1.5;
     outline: none;
@@ -43,11 +56,12 @@
 
     &:disabled {
       cursor: not-allowed;
-      color: rgba(255, 255, 255, 0.2);
+      opacity: 0.5;
     }
 
     &::placeholder {
-      color: rgba(215, 219, 242, 0.45);
+      color: inherit;
+      opacity: 0.45;
     }
 
     &:focus {
